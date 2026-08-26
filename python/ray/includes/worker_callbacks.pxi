@@ -326,20 +326,23 @@ cdef CRayStatus check_signals() nogil:
 
 cdef void gc_collect() nogil:
      with gil:
-        if RayConfig.instance().start_python_gc_manager_thread():
-            start = time.perf_counter()
-            worker = ray._private.worker.global_worker
-            worker.core_worker.trigger_gc()
-            end = time.perf_counter()
-            logger.debug("GC event triggered in {} seconds".format(end - start))
-        else:
-            start = time.perf_counter()
-            num_freed = gc.collect()
-            end = time.perf_counter()
-            if num_freed > 0:
-                logger.debug(
-                    "gc.collect() freed {} refs in {} seconds".format(
-                        num_freed, end - start))
+        try:
+            if RayConfig.instance().start_python_gc_manager_thread():
+                start = time.perf_counter()
+                worker = ray._private.worker.global_worker
+                worker.core_worker.trigger_gc()
+                end = time.perf_counter()
+                logger.debug("GC event triggered in {} seconds".format(end - start))
+            else:
+                start = time.perf_counter()
+                num_freed = gc.collect()
+                end = time.perf_counter()
+                if num_freed > 0:
+                    logger.debug(
+                        "gc.collect() freed {} refs in {} seconds".format(
+                            num_freed, end - start))
+        except Exception:
+            logger.exception("System error during gc_collect")
 
 
 cdef c_vector[c_string] spill_objects_handler(
@@ -460,15 +463,19 @@ cdef c_bool cancel_async_actor_task(const CTaskID &c_task_id) nogil:
     The return value only indicates that the task was found and cancelled.
     """
     with gil:
-        task_id = TaskID(c_task_id.Binary())
-        worker = ray._private.worker.global_worker
-        fut = worker.core_worker.get_future_for_running_task(task_id)
-        if fut is None:
-            # Either the task hasn't started executing yet or already finished.
-            return False
+        try:
+            task_id = TaskID(c_task_id.Binary())
+            worker = ray._private.worker.global_worker
+            fut = worker.core_worker.get_future_for_running_task(task_id)
+            if fut is None:
+                # Either the task hasn't started executing yet or already finished.
+                return False
 
-        fut.cancel()
-        return True
+            fut.cancel()
+            return True
+        except Exception:
+            logger.exception("System error during cancel_async_actor_task")
+            return False
 
 
 cdef void unhandled_exception_handler(const CRayObject& error) nogil:
@@ -486,52 +493,55 @@ cdef void unhandled_exception_handler(const CRayObject& error) nogil:
 
 
 def maybe_initialize_job_config():
-    with job_config_initialization_lock:
-        global job_config_initialized
-        if job_config_initialized:
-            return
-        # Add code search path to sys.path, set load_code_from_local.
-        core_worker = ray._private.worker.global_worker.core_worker
-        code_search_path = core_worker.get_job_config().code_search_path
-        load_code_from_local = False
-        if code_search_path:
-            load_code_from_local = True
-            for p in code_search_path:
-                if os.path.isfile(p):
-                    p = os.path.dirname(p)
-                sys.path.insert(0, p)
-        ray._private.worker.global_worker.set_load_code_from_local(load_code_from_local)
+    try:
+        with job_config_initialization_lock:
+            global job_config_initialized
+            if job_config_initialized:
+                return
+            # Add code search path to sys.path, set load_code_from_local.
+            core_worker = ray._private.worker.global_worker.core_worker
+            code_search_path = core_worker.get_job_config().code_search_path
+            load_code_from_local = False
+            if code_search_path:
+                load_code_from_local = True
+                for p in code_search_path:
+                    if os.path.isfile(p):
+                        p = os.path.dirname(p)
+                    sys.path.insert(0, p)
+            ray._private.worker.global_worker.set_load_code_from_local(load_code_from_local)
 
-        # Add driver's system path to sys.path
-        py_driver_sys_path = core_worker.get_job_config().py_driver_sys_path
-        if py_driver_sys_path:
-            for p in py_driver_sys_path:
-                sys.path.insert(0, p)
+            # Add driver's system path to sys.path
+            py_driver_sys_path = core_worker.get_job_config().py_driver_sys_path
+            if py_driver_sys_path:
+                for p in py_driver_sys_path:
+                    sys.path.insert(0, p)
 
-        # Cache and set the current job id.
-        job_id = core_worker.get_current_job_id()
-        ray._private.worker.global_worker.set_cached_job_id(job_id)
+            # Cache and set the current job id.
+            job_id = core_worker.get_current_job_id()
+            ray._private.worker.global_worker.set_cached_job_id(job_id)
 
-        # Record the task name via :task_name: magic token in the log file.
-        # This is used for the prefix in driver logs `(task_name pid=123) ...`
-        job_id_magic_token = "{}{}\n".format(
-            ray_constants.LOG_PREFIX_JOB_ID, job_id.hex())
-        # Print on both .out and .err
-        print(job_id_magic_token, end="")
-        print(job_id_magic_token, file=sys.stderr, end="")
+            # Record the task name via :task_name: magic token in the log file.
+            # This is used for the prefix in driver logs `(task_name pid=123) ...`
+            job_id_magic_token = "{}{}\n".format(
+                ray_constants.LOG_PREFIX_JOB_ID, job_id.hex())
+            # Print on both .out and .err
+            print(job_id_magic_token, end="")
+            print(job_id_magic_token, file=sys.stderr, end="")
 
-        # Configure worker process's Python logging.
-        serialized_py_logging_config = \
-            core_worker.get_job_config().serialized_py_logging_config
-        if serialized_py_logging_config:
-            logging_config = pickle.loads(serialized_py_logging_config)
-            try:
-                logging_config._apply()
-            except Exception as e:
-                backtrace = \
-                    "".join(traceback.format_exception(type(e), e, e.__traceback__))
-                core_worker.drain_and_exit_worker("user", backtrace)
-        job_config_initialized = True
+            # Configure worker process's Python logging.
+            serialized_py_logging_config = \
+                core_worker.get_job_config().serialized_py_logging_config
+            if serialized_py_logging_config:
+                logging_config = pickle.loads(serialized_py_logging_config)
+                try:
+                    logging_config._apply()
+                except Exception as e:
+                    backtrace = \
+                        "".join(traceback.format_exception(type(e), e, e.__traceback__))
+                    core_worker.drain_and_exit_worker("user", backtrace)
+            job_config_initialized = True
+    except Exception:
+        logger.exception("System error during maybe_initialize_job_config")
 
 
 # This function introduces ~2-7us of overhead per call (i.e., it can be called
