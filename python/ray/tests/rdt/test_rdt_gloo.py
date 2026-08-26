@@ -609,6 +609,66 @@ def test_set_tensor_transport_metadata_before_ref_registered(ray_start_regular):
     assert torch.equal(ret_val_dst[0], tensor)
 
 
+def test_rdt_callback_exceptions_do_not_escape(ray_start_regular, monkeypatch):
+    """Exceptions in RDT callbacks must not propagate through the C++ boundary."""
+    actors = [GPUTestActor.remote() for _ in range(2)]
+    create_collective_group(actors, backend="gloo")
+    src_actor = actors[0]
+
+    rdt_manager = ray._private.worker.global_worker.rdt_manager
+    original_set_metadata = (
+        rdt_manager.set_tensor_transport_metadata_and_trigger_queued_operations
+    )
+    metadata_callback_called = threading.Event()
+    metadata_callback_args = []
+
+    def raise_from_metadata_callback(object_id, tensor_transport_meta):
+        metadata_callback_args.append((object_id, tensor_transport_meta))
+        metadata_callback_called.set()
+        raise RuntimeError("injected metadata callback failure")
+
+    with monkeypatch.context() as callback_patch:
+        callback_patch.setattr(
+            rdt_manager,
+            "set_tensor_transport_metadata_and_trigger_queued_operations",
+            raise_from_metadata_callback,
+        )
+        rdt_ref = src_actor.echo.remote(torch.tensor([1, 2, 3]))
+        assert metadata_callback_called.wait(
+            timeout=10
+        ), "set_direct_transport_metadata callback did not run"
+
+    # The callback exception was contained, so the driver is still alive. Apply
+    # the captured one-shot metadata to restore the normal object lifecycle.
+    assert ray.get(src_actor.add.remote(1, 2)) == 3
+    assert len(metadata_callback_args) == 1
+    original_set_metadata(*metadata_callback_args[0])
+
+    object_id = rdt_ref.hex()
+    original_free = rdt_manager.queue_or_free_object_primary_copy
+    free_callback_called = threading.Event()
+
+    def raise_from_free_callback(callback_object_id):
+        assert callback_object_id == object_id
+        free_callback_called.set()
+        raise RuntimeError("injected free callback failure")
+
+    with monkeypatch.context() as callback_patch:
+        callback_patch.setattr(
+            rdt_manager,
+            "queue_or_free_object_primary_copy",
+            raise_from_free_callback,
+        )
+        del rdt_ref
+        assert free_callback_called.wait(
+            timeout=10
+        ), "free_actor_object_callback did not run"
+
+    # The second exception was also contained and the CoreWorker remains usable.
+    assert ray.get(src_actor.add.remote(2, 3)) == 5
+    original_free(object_id)
+
+
 def test_fetch_rdt_object_to_driver(ray_start_regular):
     actor = GPUTestActor.remote()
     create_collective_group([actor], backend="gloo")

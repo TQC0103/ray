@@ -54,19 +54,40 @@ from ray.exceptions import RayActorError
 logger = logging.getLogger(__name__)
 
 
-cdef void free_actor_object_callback(const CObjectID &c_object_id) nogil:
+cdef void free_actor_object_callback(const CObjectID &c_object_id) noexcept nogil:
     # Expected to be called on the owner process. Will free on the primary copy holder.
     with gil:
-        object_id = c_object_id.Hex().decode()
-        rdt_manager = ray._private.worker.global_worker.rdt_manager
-        rdt_manager.queue_or_free_object_primary_copy(object_id)
+        try:
+            object_id = c_object_id.Hex().decode()
+            rdt_manager = ray._private.worker.global_worker.rdt_manager
+            rdt_manager.queue_or_free_object_primary_copy(object_id)
+        except BaseException:
+            # Invoked from C++ through a C function pointer, so an exception
+            # must not propagate across this boundary. In particular, Cython's
+            # traceback handling for an escaping nogil callback can crash the
+            # process instead of surfacing the original Python exception.
+            logger.exception(
+                "Exception in free_actor_object_callback for object %s.",
+                c_object_id.Hex().decode("ascii"),
+            )
 
-cdef void set_direct_transport_metadata(const CObjectID &c_object_id, const c_string &c_direct_transport_metadata) nogil:
+cdef void set_direct_transport_metadata(
+        const CObjectID &c_object_id,
+        const c_string &c_direct_transport_metadata) noexcept nogil:
     with gil:
-        object_id = c_object_id.Hex().decode()
-        tensor_transport_meta = ray_pickle.loads(c_direct_transport_metadata)
-        rdt_manager = ray._private.worker.global_worker.rdt_manager
-        rdt_manager.set_tensor_transport_metadata_and_trigger_queued_operations(object_id, tensor_transport_meta)
+        try:
+            object_id = c_object_id.Hex().decode()
+            tensor_transport_meta = ray_pickle.loads(c_direct_transport_metadata)
+            rdt_manager = ray._private.worker.global_worker.rdt_manager
+            rdt_manager.set_tensor_transport_metadata_and_trigger_queued_operations(
+                object_id, tensor_transport_meta)
+        except BaseException:
+            # Keep Python exceptions from escaping through the C++ callback.
+            # See free_actor_object_callback for why the boundary is noexcept.
+            logger.exception(
+                "Exception in set_direct_transport_metadata for object %s.",
+                c_object_id.Hex().decode("ascii"),
+            )
 
 cdef shared_ptr[LocalMemoryBuffer] ray_error_to_memory_buf(ray_error):
     cdef bytes py_bytes = ray_error.to_bytes()
