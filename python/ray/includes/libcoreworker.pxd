@@ -454,8 +454,8 @@ cdef extern from "ray/core_worker/core_worker.h" nogil:
             int64_t num_objects_per_yield,
             optional[c_string] tensor_transport
         ) nogil) task_execution_callback
-        (void(const CObjectID &) nogil) free_actor_object_callback
-        (void(const CObjectID &, const c_string &) nogil) set_direct_transport_metadata
+        (void(const CObjectID &) noexcept nogil) free_actor_object_callback
+        (void(const CObjectID &, const c_string &) noexcept nogil) set_direct_transport_metadata
         (function[void()]() nogil) initialize_thread_callback
         (CRayStatus() nogil) check_signals
         (void() nogil) gc_collect
