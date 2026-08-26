@@ -201,6 +201,7 @@ include "includes/raylet_client.pxi"
 include "includes/gcs_subscriber.pxi"
 include "includes/rpc_token_authentication.pxi"
 include "includes/task_options_utils.pxi"
+include "includes/worker_callbacks.pxi"
 # Ray Serve-only: Cython timeseries utilities for autoscaling metrics.
 include "includes/timeseries_utils.pxi"
 
@@ -2604,9 +2605,6 @@ cdef execute_task_with_cancellation_handler(
             raise_sys_exit_with_custom_error_message(
                 f"Exited because worker reached max_calls={execution_info.max_calls}"
                 " for this method.")
-
-include "includes/worker_callbacks.pxi"
-
 
 cdef class StreamRedirector:
     @staticmethod
