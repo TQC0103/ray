@@ -278,7 +278,7 @@ cdef CRayStatus check_signals() nogil:
             if hasattr(e, "ray_terminate_msg"):
                 error_msg += f" {e.ray_terminate_msg}"
 
-            if e.code and e.code == 0:
+            if e.code is not None and e.code == 0:
                 return CRayStatus.IntentionalSystemExit(error_msg.encode("utf-8"))
             else:
                 return CRayStatus.UnexpectedSystemExit(error_msg.encode("utf-8"))
